@@ -24,6 +24,7 @@ CAMPAIGN_PACKAGES: Mapping[str, str | None] = {
     "reward_estimation.encodings": "reward_estimation.encodings",
     "reward_estimation.methods": "reward_estimation.methods",
     "reward_estimation.bias_variance": "reward_estimation.bias_variance",
+    "reward_estimation.rare_regimes": "reward_estimation.rare_regimes",
 }
 
 

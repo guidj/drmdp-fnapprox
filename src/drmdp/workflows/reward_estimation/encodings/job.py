@@ -20,6 +20,9 @@ from drmdp import core, task
 from drmdp.workflows import raytasks, specutils
 from drmdp.workflows.reward_estimation.encodings import exps
 
+FAMILY_ENCODINGS = "encodings"
+FAMILY_RARE_REGIMES = "rare-regimes"
+
 logger = logging.getLogger(__name__)
 
 
@@ -36,6 +39,7 @@ class EncodingsPipelineArgs:
     task_prefix: str
     use_seed: bool
     exploration_rate: float
+    family: str
     # ray args
     cluster_uri: str | None
 
@@ -47,6 +51,7 @@ def create_tasks(
     log_episode_frequency: int,
     use_seed: bool,
     exploration_rate: float = exps.EXPLORATION_RATE,
+    family: str = FAMILY_ENCODINGS,
 ) -> Sequence[core.ExperimentInstance]:
     """
     Experiment instances of the estimation-only campaign.
@@ -58,7 +63,13 @@ def create_tasks(
     cells of one environment would collapse onto each other in the
     estimation-event dedup.
     """
-    specs = exps.experiment_specs(exploration_rate=exploration_rate)
+    if family == FAMILY_RARE_REGIMES:
+        # each rare-regime environment carries its own behaviour policy
+        specs = exps.rare_regime_experiment_specs()
+    elif family == FAMILY_ENCODINGS:
+        specs = exps.experiment_specs(exploration_rate=exploration_rate)
+    else:
+        raise ValueError(f"unknown spec family {family!r}")
     experiments = specutils.parse_experiment_specs(specs=specs)
 
     cells: dict[str, list[core.Experiment]] = {}
@@ -139,6 +150,7 @@ def main(args: EncodingsPipelineArgs) -> None:
         log_episode_frequency=args.log_episode_frequency,
         use_seed=args.use_seed,
         exploration_rate=args.exploration_rate,
+        family=args.family,
     )
 
     with ray.init(args.cluster_uri) as context:
@@ -168,6 +180,12 @@ def parse_args() -> EncodingsPipelineArgs:
         "--exploration-rate", type=float, default=exps.EXPLORATION_RATE
     )
     arg_parser.add_argument("--cluster-uri", type=str, default=None)
+    arg_parser.add_argument(
+        "--family",
+        type=str,
+        default=FAMILY_ENCODINGS,
+        choices=(FAMILY_ENCODINGS, FAMILY_RARE_REGIMES),
+    )
     known_args, unknown_args = arg_parser.parse_known_args()
     logger.info("Unknown args: %s", unknown_args)
     return EncodingsPipelineArgs(**vars(known_args))

@@ -11,11 +11,12 @@ Dynamics structure means that an encoding assumes an environment's transition
 rule, not its reward values.
 """
 
+import itertools
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from drmdp import constants, rewdelay
-from drmdp.workflows import encodings, grids
+from drmdp.workflows import encodings, grids, rare_regimes
 
 # exploration rate of the behaviour policy: the oracle acts on all other
 # steps, so the occupancy is goal-directed with an exploration floor
@@ -35,7 +36,14 @@ EPISODE_CAPS: Mapping[str, int] = {
     "MountainCar-v0": 500,
     "Acrobot-v1": 500,
     "GridWorld-MINES": 500,
+    # rare-regime family: 20,000 steps at the 200-step limit; LunarLander
+    # episodes under the heuristic lander last about 250 steps
+    **{env_name: 100 for env_name in rare_regimes.ENVS},
 }
+
+# rare-regime family: fixed window lengths, written as uniform delays with
+# equal bounds so that the campaign's cell key applies unchanged
+RARE_REGIME_WINDOW_LENGTHS: Sequence[int] = (1, 3, 5, 9, 15)
 
 DELAY_CONFIGS: tuple[Mapping[str, Any], ...] = (
     {"name": "uniform", "args": {"min_delay": 2, "max_delay": 4}},
@@ -89,6 +97,57 @@ def experiment_specs(
                         "epochs": 1,
                     }
                 )
+    return tuple(specs)
+
+
+def rare_regime_experiment_specs() -> Sequence[Mapping[str, Any]]:
+    """
+    Estimation-only specs of the rare-regime environments.
+
+    One spec per (env, difficulty level, noise multiplier). The difficulty
+    level is recorded as the encoding label, so the campaign's cell key
+    separates levels. Each environment's behaviour policy uses its own
+    uniform-action rate from `rare_regimes.ENVS`, and the problem specs
+    cross LEAST and BLADE-TD NIG, both with the `factors` check, with the
+    fixed window lengths. Plan:
+    `agents/plans/2026-12-04-rare-regime-lunar-lander-mdps.md`, step 4.
+    """
+    specs: list[Mapping[str, Any]] = []
+    for env_name, config in rare_regimes.ENVS.items():
+        transition_feats_spec = {"name": config.features, "args": {}}
+        for (level, value), noise_std_multiplier in itertools.product(
+            enumerate(config.levels), NOISE_STD_MULTIPLIERS
+        ):
+            env_args = {
+                **config.fixed_args,
+                config.difficulty_param: value,
+                "max_episode_steps": config.max_episode_steps,
+                "reward_noise": {
+                    "name": "relative-gaussian",
+                    "args": {
+                        "std_multiplier": noise_std_multiplier,
+                        "reference_std": REFERENCE_STD,
+                    },
+                },
+            }
+            specs.append(
+                {
+                    "name": env_name,
+                    "args": env_args,
+                    "feats_specs": [[]],
+                    "problem_specs": _rare_regime_problem_specs(
+                        transition_feats_spec, config.exploration_rate
+                    ),
+                    "metadata": {
+                        "encoding": f"difficulty-L{level}",
+                        "knowledge": "reward structure",
+                        "difficulty_param": config.difficulty_param,
+                        "difficulty_level": level,
+                        "noise_std_multiplier": noise_std_multiplier,
+                    },
+                    "epochs": 1,
+                }
+            )
     return tuple(specs)
 
 
@@ -179,6 +238,37 @@ def _problem_specs(
                     "policy_type": policy_type,
                     "reward_mapper": {"name": mapper_name, "args": mapper_args},
                     "delay_config": delay_config,
+                    "epsilon": exploration_rate,
+                    "gamma": GAMMA,
+                    "learning_rate_config": LEARNING_RATE_SPEC,
+                }
+            )
+    return tuple(specs)
+
+
+def _rare_regime_problem_specs(
+    transition_feats_spec: Mapping[str, Any], exploration_rate: float
+) -> Sequence[Mapping[str, Any]]:
+    """LEAST and BLADE-TD NIG with the `factors` check × fixed windows."""
+    least = _least_args(transition_feats_spec, rewdelay.ESTIMATION_CHECK_FACTORS)
+    blade = {
+        **_bayes_args(transition_feats_spec, rewdelay.ESTIMATION_CHECK_FACTORS),
+        "error_variance": rewdelay.ERROR_VARIANCE_NIG,
+    }
+    specs = []
+    for window in RARE_REGIME_WINDOW_LENGTHS:
+        for mapper_name, mapper_args in (
+            ("least-lfa", least),
+            ("blade-td-nig", blade),
+        ):
+            specs.append(
+                {
+                    "policy_type": POLICY_TYPE,
+                    "reward_mapper": {"name": mapper_name, "args": mapper_args},
+                    "delay_config": {
+                        "name": "uniform",
+                        "args": {"min_delay": window, "max_delay": window},
+                    },
                     "epsilon": exploration_rate,
                     "gamma": GAMMA,
                     "learning_rate_config": LEARNING_RATE_SPEC,
