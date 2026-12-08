@@ -8,13 +8,47 @@ from gymnasium.core import ObsType
 from rlplg.core import InitState
 from rlplg.environments import gridworld, iceworld, redgreen
 
-from drmdp.envs import gridutils, lunar_lander, models, wrappers
+from drmdp.envs import (
+    gridutils,
+    lunar_lander,
+    lunar_lander_regimes,
+    models,
+    rare_regimes,
+    wrappers,
+)
 
 DEFAULT_GW_GRID = ["oooooooooooo", "oooooooooooo", "oooooooooooo", "sxxxxxxxxxxg"]
 DEFAULT_RG_CURE = ["red", "green", "red", "green", "wait", "green"]
 DEFAULT_ICE_MAP = "4x4"
 DEFAULT_MC_MAX_EPISODE_STEPS = 10_000
 DEFAULT_ACROBOT_MAX_EPISODE_STEPS = 500
+DEFAULT_RARE_REGIME_MAX_EPISODE_STEPS = 200
+
+# environment name -> (class, constructor arguments read from kwargs)
+RARE_REGIME_ENVS: Mapping[str, tuple[type, tuple[str, ...]]] = {
+    "RareRing-Arc-v0": (
+        rare_regimes.RingArcEnv,
+        ("arc_width", "arc_center", "num_cells", "noise", "weights"),
+    ),
+    "RareRing-Switch-v0": (
+        rare_regimes.SwitchingRingEnv,
+        ("prob", "duration", "num_cells", "noise", "weights"),
+    ),
+    "RareRing-Late-v0": (
+        rare_regimes.LateOnsetRingEnv,
+        ("onset", "target_width", "target_center", "num_cells", "noise", "weights"),
+    ),
+    "RareJunction-v0": (
+        rare_regimes.JunctionEnv,
+        ("band_width", "start_offset", "step_size", "noise", "weights"),
+    ),
+}
+# environment name -> `lunar_lander_regimes.make` variant
+LUNAR_LANDER_REGIME_ENVS: Mapping[str, str] = {
+    "LunarLander-Storm-v0": "storm",
+    "LunarLander-Zones-v0": "zones",
+    "LunarLander-LateBeacon-v0": "late-beacon",
+}
 
 
 class RandomStartGridWorld(gridworld.GridWorld):
@@ -228,6 +262,15 @@ def make(env_name: str, wrapper: str | None = None, **kwargs) -> gym.Env:
             render_mode=None,
         )
         env = lunar_lander.LunarLanderAwakeInfoWrapper(env)
+    elif env_name in LUNAR_LANDER_REGIME_ENVS:
+        env = lunar_lander_regimes.make(LUNAR_LANDER_REGIME_ENVS[env_name], **kwargs)
+    elif env_name in RARE_REGIME_ENVS:
+        env_cls, arg_names = RARE_REGIME_ENVS[env_name]
+        env = env_cls(**{name: kwargs[name] for name in arg_names if name in kwargs})
+        env = episode_steps_limit(
+            env,
+            kwargs.get("max_episode_steps", DEFAULT_RARE_REGIME_MAX_EPISODE_STEPS),
+        )
     else:
         raise ValueError(f"Environment `{env_name}` unknown")
     return wrappers.wrap(env, wrapper=wrapper, **kwargs)

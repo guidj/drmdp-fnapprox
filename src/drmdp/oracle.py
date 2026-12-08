@@ -14,8 +14,9 @@ from typing import Any, Protocol
 
 import gymnasium as gym
 import numpy as np
+from gymnasium.envs.box2d import lunar_lander as gym_lunar_lander
 
-from drmdp.envs import models
+from drmdp.envs import lunar_lander, models, rare_regimes
 
 GRID_ORACLE_ENV_PREFIX = "GridWorld-"
 MOUNTAIN_CAR_ENV = "MountainCar-v0"
@@ -26,6 +27,10 @@ MOUNTAIN_CAR_LEFT = 0
 MOUNTAIN_CAR_RIGHT = 2
 ACROBOT_NEGATIVE_TORQUE = 0
 ACROBOT_POSITIVE_TORQUE = 2
+
+LUNAR_LANDER_REGIME_ENVS = frozenset(
+    {"LunarLander-Storm-v0", "LunarLander-Zones-v0", "LunarLander-LateBeacon-v0"}
+)
 
 GRAVITY = 9.8
 
@@ -157,6 +162,23 @@ class AcrobotOracle:
         return kinetic + potential
 
 
+class LunarLanderHeuristicOracle:
+    """
+    Gymnasium's LunarLander landing controller on the raw observation.
+
+    Reads the raw block that follows the reward basis of
+    `lunar_lander.LunarLanderRewardObs`; trailing regime entries are ignored.
+    """
+
+    def __init__(self, env: gym.Env):
+        self._lander = env.unwrapped
+
+    def action(self, observation: Any) -> int:
+        start = lunar_lander.RAW_OBSERVATION_OFFSET
+        raw = np.asarray(observation)[start : start + lunar_lander.RAW_OBSERVATION_SIZE]
+        return int(gym_lunar_lander.heuristic(self._lander, raw))
+
+
 def task_oracle(env_name: str, env: gym.Env) -> TaskOracle:
     """
     Task oracle of a supported environment.
@@ -175,6 +197,11 @@ def task_oracle(env_name: str, env: gym.Env) -> TaskOracle:
         return MountainCarOracle()
     if env_name == ACROBOT_ENV:
         return AcrobotOracle(env)
+    if env_name in LUNAR_LANDER_REGIME_ENVS:
+        return LunarLanderHeuristicOracle(env)
+    base = getattr(env, "unwrapped", None)
+    if isinstance(base, rare_regimes.RareRegimeEnv):
+        return base
     raise ValueError(f"no task oracle for environment {env_name!r}")
 
 

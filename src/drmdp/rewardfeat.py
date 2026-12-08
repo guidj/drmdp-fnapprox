@@ -25,7 +25,7 @@ import gymnasium as gym
 import numpy as np
 
 from drmdp import transform
-from drmdp.envs import lunar_lander
+from drmdp.envs import lunar_lander, lunar_lander_regimes, rare_regimes
 
 # rlplg's grid environments order actions LEFT, RIGHT, UP, DOWN
 # (`rlplg/environments/gridworld.py:31-34`) and move one cell in that
@@ -489,6 +489,57 @@ class GridWorldNominalNextCellFeatures(_GridWorldNominalFeatures):
         return features
 
 
+class LunarLanderRegimeRewardFeatures:
+    """
+    `LunarLanderRewardFeatures` on the reward observation, followed by the
+    regime block of a `lunar_lander_regimes.RegimeWrapper`.
+    """
+
+    def __init__(self, regime: lunar_lander_regimes.RegimeWrapper):
+        self._regime = regime
+        self._base = LunarLanderRewardFeatures()
+
+    @property
+    def feature_dim(self) -> int:
+        return self._base.feature_dim + self._regime.weights.size
+
+    def __call__(self, transition: Transition) -> np.ndarray:
+        size = lunar_lander.OBSERVATION_SIZE
+        observation = np.asarray(transition.observation)
+        base = self._base(
+            dataclasses.replace(
+                transition,
+                observation=observation[:size],
+                next_observation=np.asarray(transition.next_observation)[:size],
+            )
+        )
+        block = self._regime.regime_block(
+            observation, int(transition.action), bool(transition.terminated)
+        )
+        return np.concatenate([base, block])
+
+
+class RareRegimeRewardFeatures:
+    """
+    Reward features declared by a `rare_regimes.RareRegimeEnv`.
+
+    The environment's reward is linear in these features, so least squares
+    on full information recovers it exactly.
+    """
+
+    def __init__(self, env: rare_regimes.RareRegimeEnv):
+        self._env = env
+
+    @property
+    def feature_dim(self) -> int:
+        return self._env.feature_dim
+
+    def __call__(self, transition: Transition) -> np.ndarray:
+        return self._env.reward_features(
+            np.asarray(transition.observation), int(transition.action)
+        )
+
+
 def transition_feature_fn(env: gym.Env, spec: Mapping[str, Any]) -> TransitionFeatureFn:
     """
     Builds a transition-feature function from a specification.
@@ -609,6 +660,24 @@ def _num_actions(env: gym.Env) -> int:
     ):
         raise TypeError("Reward features require a zero-based Discrete action space")
     return int(env.action_space.n)
+
+
+def _rare_regime_reward_features(env: gym.Env) -> TransitionFeatureFn:
+    base = env.unwrapped
+    if not isinstance(base, rare_regimes.RareRegimeEnv):
+        raise TypeError(
+            f"rare-regime reward features require a RareRegimeEnv, got {type(base)}"
+        )
+    return RareRegimeRewardFeatures(base)
+
+
+def _lunar_lander_regime_reward_features(env: gym.Env) -> TransitionFeatureFn:
+    probe: Any = env
+    while probe is not None:
+        if isinstance(probe, lunar_lander_regimes.RegimeWrapper):
+            return LunarLanderRegimeRewardFeatures(probe)
+        probe = getattr(probe, "env", None)
+    raise TypeError("LunarLander regime features require a RegimeWrapper")
 
 
 def _lunar_lander_reward_features(env: gym.Env) -> TransitionFeatureFn:
@@ -833,4 +902,6 @@ _BUILDERS: dict[str, Callable[..., TransitionFeatureFn]] = {
     ),
     "gridworld-nominal-next-cell-features": _gridworld_nominal_next_cell_features,
     "lunar-lander-reward-features": _lunar_lander_reward_features,
+    "rare-regime-reward-features": _rare_regime_reward_features,
+    "lunar-lander-regime-reward-features": _lunar_lander_regime_reward_features,
 }
