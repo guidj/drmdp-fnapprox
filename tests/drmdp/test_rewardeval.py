@@ -12,12 +12,13 @@ from drmdp import (
     constants,
     core,
     optsol,
+    oracle,
     rewardeval,
     rewardfeat,
     task,
     transform,
 )
-from drmdp.envs import gympg, models
+from drmdp.envs import gympg, models, rare_regimes
 from drmdp.workflows import encodings, grids
 from tests.drmdp.hookhelpers import FTOpHook
 
@@ -619,6 +620,72 @@ class TestPolicyControlRewardErrorLogging:
         task.policy_control(exp_instance)
         log_file = os.path.join(run_dir, "experiment-logs.jsonl")
         return read_reward_errors(log_file)
+
+
+class TestRareRegimeEvaluationSets:
+    def test_sampled_sets_use_true_weights_and_rare_label(self):
+        env = gympg.make("RareRing-Arc-v0")
+        base = env.unwrapped
+        (common, common_truth), (rare, rare_truth) = (
+            rewardeval.rare_regime_evaluation_sets(
+                env,
+                feats_fn=None,
+                task_oracle=None,
+                exploration_rate=1.0,
+                num_samples=200,
+                seed=0,
+            )
+        )
+        np.testing.assert_allclose(common @ base.weights, common_truth)
+        np.testing.assert_allclose(rare @ base.weights, rare_truth)
+        assert np.all(rare[:, 1] == rare_regimes.RARE_LEVEL)
+        assert np.all(common[:, 1] == rare_regimes.COMMON_LEVEL)
+
+    def test_rollout_sets_differ_only_by_regime_term(self):
+        env = gympg.make("LunarLander-Zones-v0", band_center=0.7, band_width=0.1)
+        feats_fn = rewardfeat.transition_feature_fn(
+            env, {"name": "lunar-lander-regime-reward-features", "args": {}}
+        )
+        (common, common_truth), (rare, rare_truth) = (
+            rewardeval.rare_regime_evaluation_sets(
+                env,
+                feats_fn=feats_fn,
+                task_oracle=oracle.task_oracle("LunarLander-Zones-v0", env),
+                exploration_rate=0.1,
+                num_samples=200,
+                seed=0,
+            )
+        )
+        np.testing.assert_array_equal(common[:, :-2], rare[:, :-2])
+        nonterminal = common[:, -2] + common[:, -1] > 0
+        np.testing.assert_array_equal(rare[nonterminal, -2:], 1.0)
+        regime_weights = np.array([0.6, 0.4])
+        np.testing.assert_allclose(
+            rare_truth - common_truth, (rare - common)[:, -2:] @ regime_weights
+        )
+
+    def test_error_fn_reports_common_and_rare_rmse(self):
+        env = gympg.make("RareRing-Arc-v0")
+        feats_fn = rewardfeat.transition_feature_fn(
+            env, {"name": "rare-regime-reward-features", "args": {}}
+        )
+        measure = rewardeval.true_reward_error_fn(env, feats_fn, num_samples=100)
+        truth = env.unwrapped.weights
+        exact = measure(truth)
+        assert exact["rmse_common"] == pytest.approx(0.0, abs=1e-9)
+        assert exact["rmse_rare"] == pytest.approx(0.0, abs=1e-9)
+        shifted = truth.copy()
+        shifted[1] += 1.0
+        biased = measure(shifted)
+        # the level column is 3 on common and 5 on rare transitions
+        assert biased["rmse_common"] == pytest.approx(3.0)
+        assert biased["rmse_rare"] == pytest.approx(5.0)
+
+    def test_rejects_other_environments(self):
+        with pytest.raises(TypeError):
+            rewardeval.rare_regime_evaluation_sets(
+                gympg.make("MountainCar-v0"), None, None, 1.0, 10, 0
+            )
 
 
 class _ModelEnv(gym.Env):
